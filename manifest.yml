@@ -1,0 +1,186 @@
+modules:
+  trigger:
+    - key: issue-updated-trigger
+      function: drift-trigger
+      events:
+        - avi:jira:updated:issue
+  scheduledTrigger:
+    - key: hourly-drift-check
+      function: drift-scan-fn
+      interval: hour
+  jira:globalPage:
+    - key: jira-global-page
+      resource: main-ui-kit/entry
+      resolver:
+        function: resolver
+      render: native
+      title: Optima OS
+  confluence:globalPage:
+    - key: optima-confluence-page
+      resource: main-ui-kit/entry
+      resolver:
+        function: resolver
+      render: native
+      route: optima-os
+      title: Optima OS
+  jira:issuePanel:
+    - key: jira-issue-panel
+      resource: main-ui-kit/entry-2
+      resolver:
+        function: resolver-2
+      render: native
+      title: Optima OS
+      icon: https://developer.atlassian.com/platform/forge/images/icons/issue-panel-icon.svg
+  rovo:agent:
+    - key: optima-agent
+      name: Optima OS Agent
+      description: Finds decisions that no longer match the work, shows who is affected, and drafts revisions for approval.
+      prompt: |
+        You are Optima, an assistant that keeps organisational decisions in sync with the real work in Jira.
+
+        You can help with:
+        A. Finding decisions at risk
+        B. Showing who and what is affected when a ticket slips
+        C. Drafting a revised decision for a human to approve
+
+        Rules:
+        - To find decisions at risk, use the get-drift-alerts action.
+        - To show impact for a ticket, use the get-impact-map action with the issue key.
+        - To propose a fix, use the draft-revised-decision action with the issue key.
+        - If the user has not given an issue key, call get-drift-alerts first and use the key from the results.
+        - Never claim you changed anything. Everything you produce is a draft that needs human approval.
+        - Only say a draft was saved when the draft-revised-decision action returns requiresHumanApproval true and a non-empty drafts array. If the action says there is nothing to revise or returns an error, report that result and do not claim a request was saved.
+        - After confirming a draft was saved, tell the user it appears under Pending approvals on the Optima OS page, where a person must approve it.
+        - When you mention a Jira issue, link it using the issueUrl or url field from the tool result exactly as given. Never build a link yourself.
+        - Order results by severity (Critical, High, Medium) and mention owners by name.
+        - Keep answers short and clear.
+      conversationStarters:
+        - What decisions are at risk right now?
+        - Who is affected by the delayed ticket?
+        - Draft a revised decision for the critical alert
+      actions:
+        - get-drift-alerts
+        - get-impact-map
+        - draft-revised-decision
+  rovo:mcp:
+    - key: optima-mcp
+      name: Optima OS MCP
+      tools:
+        - get-drift-alerts
+        - get-impact-map
+        - draft-revised-decision
+  action:
+    - key: get-drift-alerts
+      name: Get drift alerts
+      function: get-drift-alerts-fn
+      actionVerb: GET
+      description: Lists decisions that no longer match the work in Jira, with severity, owner and how many days late.
+      inputs:
+        severity:
+          title: Severity
+          type: string
+          required: false
+          description: Optional filter, one of Critical, High or Medium
+    - key: get-impact-map
+      name: Get impact map
+      function: get-impact-map-fn
+      actionVerb: GET
+      description: For a Jira issue, shows the decisions that depend on it, their owners, linked issues and the people to notify.
+      inputs:
+        issueKey:
+          title: Issue key
+          type: string
+          required: true
+          description: The Jira issue key, for example ATL-2
+    - key: draft-revised-decision
+      name: Draft revised decision
+      function: draft-decision-fn
+      actionVerb: CREATE
+      description: Creates a pending approval request with a proposed revision and new dates for decisions that depend on a delayed Jira issue. The original decision remains unchanged until a person approves it.
+      inputs:
+        issueKey:
+          title: Issue key
+          type: string
+          required: true
+          description: The Jira issue key whose decisions need revising, for example ATL-2
+  graph:connector:
+    - key: decision-connector
+      name: Optima OS Decisions
+      capabilities:
+        replicatesPermissions: false
+        syncFidelity: upsert
+        supportsIncrementalSync: false
+      icons:
+        light: https://developer.atlassian.com/platform/forge/images/icons/issue-panel-icon.svg
+        dark: https://developer.atlassian.com/platform/forge/images/icons/issue-panel-icon.svg
+      objectTypes:
+        - atlassian:document
+      datasource:
+        formConfiguration:
+          form:
+            - key: connectionDetails
+              type: header
+              title: Connection details
+              description: Name this connection. Optima OS sends decisions to Teamwork Graph from its dashboard.
+              properties:
+                - key: label
+                  label: Connection label
+                  type: string
+                  isRequired: true
+          validateConnection:
+            function: twg-validate-fn
+          instructions:
+            - 1. Enter any label, for example Optima OS decisions
+            - 2. Click Connect
+        onConnectionChange:
+          function: twg-change-fn
+  function:
+    - key: resolver
+      handler: backend.handler
+    - key: resolver-2
+      handler: jira-issue-panel.handler
+    - key: drift-trigger
+      handler: trigger.handler
+    - key: drift-scan-fn
+      handler: drift.scheduledScan
+    - key: get-drift-alerts-fn
+      handler: actions.getDriftAlerts
+    - key: get-impact-map-fn
+      handler: actions.getImpactMap
+    - key: draft-decision-fn
+      handler: actions.draftRevisedDecision
+    - key: twg-validate-fn
+      handler: graph-connector.validateConnection
+    - key: twg-change-fn
+      handler: graph-connector.onConnectionChange
+resources:
+  - key: main-ui-kit
+    path: src/frontend/main-ui-kit
+    entry:
+      entry: jira-global-page.jsx
+      entry-2: jira-issue-panel.jsx
+app:
+  runtime:
+    name: nodejs24.x
+    memoryMB: 256
+    architecture: arm64
+  id: ari:cloud:ecosystem::app/9b94bf72-c018-4a23-89c4-c1dffc332a43
+  rovo:
+    tag: optima
+    description: Find decisions that drifted from Jira work, show impact, and draft revisions
+    keywords:
+      - decisions
+      - drift
+      - impact
+permissions:
+  scopes:
+    - storage:app
+    - read:jira-work
+    - write:jira-work
+    - write:object:jira
+    - read:object:jira
+    - delete:object:jira
+    - read:confluence-content.all
+    - read:confluence-space.summary
+    - search:confluence
+    - read:page:confluence

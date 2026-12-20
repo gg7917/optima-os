@@ -1,0 +1,16 @@
+node_modules/
+.idea/
+
+/.forge/
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+credentials*.json
+.vscode/
+*.log
+coverage/
+dist/
+security-audit.txt
+AGENTS.md
