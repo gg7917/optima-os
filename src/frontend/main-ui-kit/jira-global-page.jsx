@@ -68,6 +68,8 @@ const App = () => {
   const [contextGraphError, setContextGraphError] = useState('');
   // Only the first load uses the full-page loader. Keep tabs mounted during refresh.
   const [loading, setLoading] = useState(true);
+  const [initialDetailsLoading, setInitialDetailsLoading] = useState(true);
+  const latestDashboardLoad = useRef(0);
   const [pendingRefreshes, setPendingRefreshes] = useState(0);
   const [status, setStatus] = useState('');
   const [statusAppearance, setStatusAppearance] = useState('success');
@@ -357,50 +359,112 @@ const App = () => {
     }
   };
   const load = async (diagnostics) => {
-    setPendingRefreshes((count) => count + 1);
-    try {
-      const dashboardInvoke = diagnostics ? (resolverName, payload) => invokeWithDiagnostics(invoke, resolverName, payload, diagnostics, 'post_success_dashboard_refresh') : invoke;
-      const {
+  const requestId = ++latestDashboardLoad.current;
+  setPendingRefreshes((count) => count + 1);
+
+  try {
+    const dashboardInvoke = diagnostics
+      ? (resolverName, payload) =>
+          invokeWithDiagnostics(
+            invoke,
+            resolverName,
+            payload,
+            diagnostics,
+            'post_success_dashboard_refresh'
+          )
+      : invoke;
+
+    const {
+      graphData,
+      graphError,
+      integrationData,
+    } = await loadDashboardData(
+      dashboardInvoke,
+      ({
         decisionData,
         alertData,
         draftData,
         historyData,
-        graphData,
-        graphError,
-        integrationData
-      } = await loadDashboardData(dashboardInvoke);
-      setDashboardError('');
-      setDecisions(decisionData || []);
-      setAlerts(alertData || []);
-      setDrafts(draftData || []);
-      setApprovalHistory(historyData || []);
-      if (graphError) {
-        setContextGraph([]);
-        setContextGraphError(graphError);
-      } else if (graphData && Array.isArray(graphData.decisions)) {
-        setContextGraph(graphData.decisions);
-        setContextGraphError('');
-      } else {
-        setContextGraph([]);
-        setContextGraphError('Context Graph returned an invalid response.');
+      }) => {
+        if (requestId !== latestDashboardLoad.current) return;
+
+        setDashboardError('');
+        setDecisions(decisionData || []);
+        setAlerts(alertData || []);
+        setDrafts(draftData || []);
+        setApprovalHistory(historyData || []);
+        setLoading(false);
       }
-      setContextGraphConfluenceWarning(Boolean(graphData && graphData.confluenceVerificationFailed));
-      setIntegrations(integrationData || null);
-    } catch (error) {
-      setDashboardError(error && error.message ? error.message : 'Could not load workspace data.');
-      setStatus('');
-    } finally {
-      setLoading(false);
-      setPendingRefreshes((count) => Math.max(0, count - 1));
+    );
+
+    if (requestId !== latestDashboardLoad.current) return;
+
+    if (graphError) {
+      setContextGraph([]);
+      setContextGraphError(graphError);
+    } else if (
+      graphData &&
+      Array.isArray(graphData.decisions)
+    ) {
+      setContextGraph(graphData.decisions);
+      setContextGraphError('');
+    } else {
+      setContextGraph([]);
+      setContextGraphError(
+        'Context Graph returned an invalid response.'
+      );
     }
-  };
+
+    setContextGraphConfluenceWarning(
+      Boolean(
+        graphData &&
+        graphData.confluenceVerificationFailed
+      )
+    );
+
+    setIntegrations(integrationData || null);
+  } catch (error) {
+    if (requestId === latestDashboardLoad.current) {
+      setDashboardError(
+        error && error.message
+          ? error.message
+          : 'Could not load workspace data.'
+      );
+      setStatus('');
+    }
+  } finally {
+    if (requestId === latestDashboardLoad.current) {
+      setInitialDetailsLoading(false);
+      setLoading(false);
+    }
+
+    setPendingRefreshes((count) =>
+      Math.max(0, count - 1)
+    );
+  }
+};
   useEffect(() => {
     load();
   }, []);
   useEffect(() => {
-    const intervalId = setInterval(refreshPendingApprovals, 5000);
-    return () => clearInterval(intervalId);
-  }, []);
+  if (loading || pendingRefreshes > 0) return;
+
+  let polling = false;
+
+  const intervalId = setInterval(async () => {
+    if (polling) return;
+
+    polling = true;
+
+    try {
+      await refreshPendingApprovals();
+    } finally {
+      polling = false;
+    }
+  }, 5000);
+
+  return () => clearInterval(intervalId);
+}, [loading, pendingRefreshes]);
   const saveDecision = async () => {
     const errors = {};
     if (!title.trim()) errors.title = 'Enter a clear decision statement.';
@@ -722,7 +786,14 @@ const App = () => {
       <SectionMessageAction onClick={() => load()}>Retry loading</SectionMessageAction>
     </SectionMessage>
   ) : null}
-
+{initialDetailsLoading ? (
+  <Inline space="space.100" alignBlock="center">
+    <Spinner size="small" />
+    <Text size="small" color="color.text.subtle">
+      Loading documentation, graph and integration details...
+    </Text>
+  </Inline>
+) : null}
   <Tabs id="decision-os-navigation" key="decision-os-navigation">
     <TabList>
       <Tab>Overview</Tab>
@@ -762,7 +833,13 @@ const App = () => {
         <Inline space="space.150">
           <MetricCard
             label="Documentation coverage"
-            value={decisions.length ? `${documentationCoverage}%` : '—'}
+            value={
+  initialDetailsLoading
+    ? '—'
+    : decisions.length
+      ? `${documentationCoverage}%`
+      : '—'
+}
             detail={decisions.length
               ? `${decisionsWithDocumentation} of ${decisions.length} decisions have an accessible linked page`
               : 'No decisions have been recorded'}
@@ -770,7 +847,14 @@ const App = () => {
           />
           <MetricCard
             label="No supporting documentation"
-            value={Math.max(0, decisions.length - decisionsWithDocumentation)}
+            value={
+  initialDetailsLoading
+    ? '—'
+    : Math.max(
+        0,
+        decisions.length - decisionsWithDocumentation
+      )
+}
             detail="Decisions without an accessible linked page"
             tone={decisions.length > decisionsWithDocumentation ? 'purple' : 'green'}
           />
